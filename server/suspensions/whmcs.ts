@@ -132,9 +132,13 @@ export class WhmcsClient {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Almanac' },
         body,
         signal: AbortSignal.timeout(20_000),
+        redirect: 'manual', // the credentials go to this address and nowhere else
       });
     } catch (err) {
       throw new WhmcsError(`Couldn’t reach WHMCS: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if ((res.status >= 300 && res.status < 400) || res.type === 'opaqueredirect') {
+      throw new WhmcsError('WHMCS answered with a redirect. Enter its final address (usually https://, and with or without www) so the credentials go straight there.');
     }
     const text = await res.text();
     let json: (T & { result?: string; message?: string }) | null = null;

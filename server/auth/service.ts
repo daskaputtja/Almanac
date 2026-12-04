@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { FailureLimiter } from './rateLimit.js';
 import { isRole, type Role } from '../../shared/permissions.js';
 import { type Database, transaction } from '../db/database.js';
 import {
@@ -110,6 +111,9 @@ export class AuthService {
    * finds a fresh install first can't claim it. Printed in the server log.
    */
   readonly setupCode: string;
+  private settingUp = false;
+  /** Wrong 2FA codes per account, however many sign-ins or addresses they come from. */
+  private readonly codeFailures = new FailureLimiter(10, 15 * 60_000);
 
   constructor(private readonly db: Database) {
     this.setupCode = randomBytes(6).toString('hex').toUpperCase().replace(/(.{4})(?=.)/g, '$1-');
@@ -139,16 +143,26 @@ export class AuthService {
 
   /** First-run setup from the web page. Returns a session that must set up 2FA next. */
   async setup(setupCode: string, username: string, password: string, client: ClientInfo): Promise<string> {
-    if (this.hasUsers()) throw new AuthError('Almanac is already set up. Sign in instead.', 409);
-    const given = setupCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (given !== this.setupCode.replace(/-/g, '')) throw new AuthError('That setup code is wrong. Find it in Almanac’s log.', 403);
-    const user = await this.createUser(username, password);
-    return this.createSession(user.id, 'enroll', client);
+    if (this.hasUsers() || this.settingUp) throw new AuthError('Almanac is already set up. Sign in instead.', 409);
+    const given = Buffer.from(setupCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''));
+    const expected = Buffer.from(this.setupCode.replace(/-/g, ''));
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+      throw new AuthError('That setup code is wrong. Find it in Almanac’s log.', 403);
+    }
+    this.settingUp = true; // two requests at once must not both create the first admin
+    try {
+      const user = await this.createUser(username, password);
+      return this.createSession(user.id, 'enroll', client);
+    } finally {
+      this.settingUp = false;
+    }
   }
 
   /** Check a username and password. Returns a pending session and what comes next. */
   async login(username: string, password: string, client: ClientInfo, kind: ClientKind = 'web'): Promise<{ token: string; stage: SessionStage }> {
     const user = this.findUser(username.trim());
+    // Hashing is deliberately slow; don't let anyone make it hash megabytes.
+    if (password.length > 1024) throw new AuthError('Wrong username or password.', 401);
     const ok = await verifyPassword(password, user?.password_hash ?? (await dummyPasswordHash()));
     if (!user || !ok) throw new AuthError('Wrong username or password.', 401);
     const stage: SessionStage = user.totp_enabled ? 'totp' : 'enroll';
@@ -207,9 +221,16 @@ export class AuthService {
     }
 
     return transaction(this.db, () => {
-      this.db
-        .prepare('UPDATE auth_users SET totp_secret = ?, totp_enabled = 1, totp_last_step = ? WHERE id = ?')
+      // Another sign-in may have set 2FA up meanwhile; an older one mustn't replace it.
+      const changed = this.db
+        .prepare('UPDATE auth_users SET totp_secret = ?, totp_enabled = 1, totp_last_step = ? WHERE id = ? AND totp_enabled = 0')
         .run(session.pendingSecret, step, session.user.id);
+      if (changed.changes !== 1) {
+        this.db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').run(sha256(token));
+        throw new AuthError('2FA is already set up for this account. Sign in again.', 409);
+      }
+      // Any other half-finished sign-ins for this account have to start again.
+      this.db.prepare("DELETE FROM auth_sessions WHERE user_id = ? AND stage != 'full' AND token_hash != ?").run(session.user.id, sha256(token));
       const recoveryCodes = this.replaceRecoveryCodes(session.user.id);
       return { token: this.upgrade(token, session.user.id, client), recoveryCodes };
     });
@@ -221,23 +242,26 @@ export class AuthService {
     const user = this.db.prepare('SELECT * FROM auth_users WHERE id = ?').get(session.user.id) as unknown as UserRow;
 
     if (input.recoveryCode) {
+      this.checkCodeAllowance(user.id);
       const hash = sha256(normalizeRecoveryCode(input.recoveryCode));
       const result = this.db
         .prepare('UPDATE auth_recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL')
         .run(new Date().toISOString(), user.id, hash);
       if (result.changes !== 1) {
+        this.codeFailures.fail(String(user.id));
         this.countFailure(token);
         throw new AuthError('That recovery code isn’t valid or has already been used.', 401);
       }
       return { token: this.upgrade(token, user.id, client), usedRecoveryCode: true };
     }
 
+    this.checkCodeAllowance(user.id);
     const step = user.totp_secret ? verifyCode(user.totp_secret, input.code ?? '', user.totp_last_step) : null;
-    if (step == null) {
+    if (step == null || !this.useStep(user.id, step)) {
+      this.codeFailures.fail(String(user.id));
       this.countFailure(token);
       throw new AuthError('That code didn’t match. Codes change every 30 seconds and each one works once.', 401);
     }
-    this.db.prepare('UPDATE auth_users SET totp_last_step = ? WHERE id = ?').run(step, user.id);
     return { token: this.upgrade(token, user.id, client), usedRecoveryCode: false };
   }
 
@@ -448,9 +472,30 @@ export class AuthService {
   }
 
   private checkCode(user: UserRow, code: string): void {
-    const step = user.totp_secret ? verifyCode(user.totp_secret, code, user.totp_last_step) : null;
-    if (step == null) throw new AuthError('That 2FA code didn’t match.', 401);
-    this.db.prepare('UPDATE auth_users SET totp_last_step = ? WHERE id = ?').run(step, user.id);
+    this.checkCodeAllowance(user.id);
+    // Read again: the row may be from before an await, and a code works once.
+    const fresh = this.db.prepare('SELECT totp_secret, totp_last_step FROM auth_users WHERE id = ?').get(user.id) as
+      | Pick<UserRow, 'totp_secret' | 'totp_last_step'>
+      | undefined;
+    const step = fresh?.totp_secret ? verifyCode(fresh.totp_secret, code, fresh.totp_last_step) : null;
+    if (step == null || !this.useStep(user.id, step)) {
+      this.codeFailures.fail(String(user.id));
+      throw new AuthError('That 2FA code didn’t match.', 401);
+    }
+  }
+
+  /** Mark a code's time step as used; false if another request used it (or a later one) first. */
+  private useStep(userId: number, step: number): boolean {
+    return (
+      this.db
+        .prepare('UPDATE auth_users SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)')
+        .run(step, userId, step).changes === 1
+    );
+  }
+
+  private checkCodeAllowance(userId: number): void {
+    const wait = this.codeFailures.retryAfter(String(userId));
+    if (wait > 0) throw new AuthError(`Too many wrong 2FA codes for this account. Try again in ${Math.ceil(wait / 60)} minute${wait > 60 ? 's' : ''}.`, 429);
   }
 
   private replaceRecoveryCodes(userId: number): string[] {

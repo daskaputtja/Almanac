@@ -132,7 +132,12 @@ export class SuspensionService {
       const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
       if (w.url !== undefined) {
         const value = text(w.url).replace(/\/+$/, '').replace(/\/includes\/api\.php$/i, '');
-        if (value && !/^https?:\/\/[^\s]+$/i.test(value)) throw new SuspensionError('Enter WHMCS’s full address, starting with https://');
+        if (value && !isPlainUrl(value)) throw new SuspensionError('Enter WHMCS’s full address, starting with https://');
+        // Saved secrets only ever go to the address they were entered for.
+        if (originOf(value) !== originOf(whmcs.url)) {
+          whmcs.secret = undefined;
+          whmcs.accessKey = null;
+        }
         whmcs.url = value || undefined;
       }
       if (w.identifier !== undefined) whmcs.identifier = text(w.identifier) || undefined;
@@ -153,10 +158,11 @@ export class SuspensionService {
     let url = current.url;
     if (input.url !== undefined) {
       const value = (input.url ?? '').trim();
-      if (value && !/^https?:\/\/[^\s]+$/i.test(value)) throw new SuspensionError('Enter the full address, starting with https://');
+      if (value && !isPlainUrl(value, true)) throw new SuspensionError('Enter the full address, starting with https://');
       url = value || null;
     }
-    let secret = current.secret;
+    // The signing secret only ever goes to the address it was entered for.
+    let secret = originOf(url) === originOf(current.url) ? current.secret : null;
     if (input.secret !== undefined) {
       const value = (input.secret ?? '').trim();
       if (value && value.length < 24) throw new SuspensionError('Use a secret of at least 24 characters. A long random string is best.');
@@ -352,9 +358,13 @@ export class SuspensionService {
         },
         body,
         signal: AbortSignal.timeout(15_000),
+        redirect: 'manual',
       });
     } catch (err) {
       throw new Error(`Couldn’t reach the billing portal: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (res.status >= 300 && res.status < 400 || res.type === 'opaqueredirect') {
+      throw new Error('The billing portal answered with a redirect. Enter the final address (Almanac doesn’t follow redirects, so the signed request only goes where you said).');
     }
     const reply = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
     const said = (reply?.message ?? reply?.error ?? '').toString().slice(0, 500);
@@ -425,4 +435,24 @@ function toRequest(r: Row): SuspensionRequest {
 
 function escape(text: string): string {
   return text.replace(/([\\*_~`|[\]])/g, '\\$1');
+}
+
+/** An http(s) address with no spaces, and (unless `query` is allowed) no ?query or #fragment. */
+function isPlainUrl(value: string, query = false): boolean {
+  if (!/^https?:\/\/[^\s]+$/i.test(value)) return false;
+  try {
+    const u = new URL(value);
+    return query || (!u.search && !u.hash && !value.includes('#') && !value.includes('?'));
+  } catch {
+    return false;
+  }
+}
+
+function originOf(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
 }

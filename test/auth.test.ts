@@ -835,3 +835,90 @@ describe('artwork passed on from Silo', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Hardening from the security audit.
+
+describe('security hardening', () => {
+  it('reads the visitor’s address from the end of X-Forwarded-For, which a visitor can’t forge', async () => {
+    const { forwardedFor, limitKey } = await import('../server/auth/clientIp.js');
+    expect(forwardedFor('6.6.6.6, 203.0.113.9', 1)).toBe('203.0.113.9');
+    expect(forwardedFor('203.0.113.9', 1)).toBe('203.0.113.9');
+    expect(forwardedFor('6.6.6.6, 198.51.100.7, 172.70.1.1', 2)).toBe('198.51.100.7');
+    expect(forwardedFor('203.0.113.9', 3)).toBe('203.0.113.9');
+    expect(forwardedFor('', 1)).toBeNull();
+    // IPv6 counts by /64; IPv4 as itself.
+    expect(limitKey('2001:db8:1:2:aaaa::1')).toBe(limitKey('2001:db8:1:2:bbbb:cccc:dddd:eeee'));
+    expect(limitKey('2001:db8:1:2::1')).not.toBe(limitKey('2001:db8:1:3::1'));
+    expect(limitKey('::ffff:203.0.113.9')).toBe('203.0.113.9');
+    expect(limitKey(null)).toBe('unknown');
+  });
+
+  it('counts " alex" and "alex" as the same name for the lockout', async () => {
+    const { app } = await setUp();
+    const names = ['alex', ' alex', 'alex ', 'ALEX', '\talex'];
+    for (let i = 0; i < 10; i++) await client(app).post('/api/auth/login', { username: names[i % names.length], password: `wrong password ${i}` });
+    expect((await client(app).post('/api/auth/login', { username: ' Alex ', password: PASSWORD })).status).toBe(429);
+  });
+
+  it('limits wrong 2FA codes per account across sign-ins', async () => {
+    const { app, secret, step } = await setUp();
+    for (let round = 0; round < 2; round++) {
+      const c = client(app);
+      await c.post('/api/auth/login', { username: 'alex', password: PASSWORD });
+      for (let i = 0; i < 5; i++) await c.post('/api/auth/verify', { code: '000000' });
+    }
+    const c = client(app);
+    expect((await c.post('/api/auth/login', { username: 'alex', password: PASSWORD })).status).toBe(200);
+    const right = await c.post('/api/auth/verify', { code: codeAt(secret, step + 1) });
+    expect(right.status).toBe(429);
+  });
+
+  it('won’t let an older half-finished sign-in replace 2FA someone has since set up', async () => {
+    const env = makeApp();
+    const owner = client(env.app);
+    await owner.post('/api/auth/setup', { setupCode: env.auth.setupCode, username: 'alex', password: PASSWORD });
+    // Someone else with the password starts 2FA setup too.
+    const intruder = client(env.app);
+    expect((await intruder.post('/api/auth/login', { username: 'alex', password: PASSWORD })).json).toEqual({ next: 'enroll' });
+    const theirs = (await intruder.get('/api/auth/enroll')).json!.secret as string;
+    const mine = (await owner.get('/api/auth/enroll')).json!.secret as string;
+    expect((await owner.post('/api/auth/enroll', { code: codeAt(mine, currentStep()) })).status).toBe(200);
+    const late = await intruder.post('/api/auth/enroll', { code: codeAt(theirs, currentStep()) });
+    expect(late.status).not.toBe(200);
+    expect((await intruder.get('/api/activity')).status).toBe(401);
+    expect((await owner.get('/api/activity')).status).toBe(200);
+  });
+
+  it('refuses enormous passwords and request bodies without hashing or reading them', async () => {
+    const { app } = await setUp();
+    const c = client(app);
+    expect((await c.post('/api/auth/login', { username: 'alex', password: 'x'.repeat(5000) })).status).toBe(401);
+    const huge = await app.request('http://almanac.test/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Almanac': '1', 'Content-Type': 'application/json', Host: 'almanac.test' },
+      body: JSON.stringify({ username: 'alex', password: 'y'.repeat(2 * 1024 * 1024) }),
+    });
+    expect(huge.status).toBe(413);
+  });
+
+  it('keeps errors (which name internal addresses) out of the public health check', async () => {
+    const { app } = makeApp();
+    const res = await app.request('http://almanac.test/api/health');
+    expect(Object.keys((await res.json()) as object).sort()).toEqual(['fetchedAt', 'status']);
+  });
+
+  it('says no camera, microphone or location to the browser', async () => {
+    const { app } = makeApp();
+    const res = await app.request('http://almanac.test/api/health');
+    expect(res.headers.get('permissions-policy')).toMatch(/camera=\(\)/);
+  });
+
+  it('doesn’t let a flood of junk keys lift a block', () => {
+    const limiter = new FailureLimiter(2, 60_000, 5);
+    limiter.fail('victim', 0);
+    limiter.fail('victim', 0);
+    for (let i = 0; i < 50; i++) limiter.fail(`junk-${i}`, 10);
+    expect(limiter.retryAfter('victim', 20)).toBeGreaterThan(0);
+  });
+});

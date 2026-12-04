@@ -11,6 +11,28 @@ const KEEP_MS = 60 * 86_400_000;
 /** At most this many requests to Silo at once (it rate-limits poster requests). */
 const MAX_PARALLEL = 4;
 const MAX_BYTES = 15 * 1024 * 1024;
+/** Requests waiting for Silo beyond this are turned away (anyone can ask for artwork). */
+const MAX_WAITING = 64;
+/**
+ * Silo's two artwork paths, exactly: a title's poster by its ID, or a stored
+ * image by its key. Anything else is refused before Silo is asked.
+ */
+const SEGMENT = "(?:[A-Za-z0-9._~()'!*+,;=@-]|%[0-9A-Fa-f]{2}){1,200}";
+const ARTWORK_PATH = new RegExp(`^(?:item-posters/[A-Za-z0-9_-]{1,64}|artwork(?:/${SEGMENT}){1,8})$`);
+
+/** A path Silo would treat as one of its artwork files, with no way to step outside them. */
+export function isArtworkPath(rest: string): boolean {
+  if (rest.length > 1024 || !ARTWORK_PATH.test(rest)) return false;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rest);
+  } catch {
+    return false;
+  }
+  return !/(^|\/)\.\.?(\/|$)|\\|[\x00-\x1f]/.test(decoded) && decoded.split('/').length === rest.split('/').length;
+}
+/** Raster images only: an SVG can carry script. */
+const IMAGE_TYPE = /^image\/(?:jpeg|png|webp|gif|avif)\b/i;
 
 export interface ArtworkResult {
   status: 200 | 304 | 404 | 502 | 503;
@@ -47,7 +69,7 @@ export class ArtworkService {
 
   /** `rest` is the path after /api/artwork/ (e.g. "item-posters/42"), `query` its "?exp=…&sig=…". */
   async get(rest: string, query: string, ifNoneMatch?: string | null): Promise<ArtworkResult> {
-    if (!this.siloUrl || !/^(item-posters|artwork)\/[A-Za-z0-9._~%/-]+$/.test(rest) || rest.includes('..')) return { status: 404 };
+    if (!this.siloUrl || !isArtworkPath(rest)) return { status: 404 };
     const key = createHash('sha1').update(rest).digest('hex');
     const etag = `"a-${key.slice(0, 16)}"`;
     const cached = this.read(key);
@@ -70,8 +92,9 @@ export class ArtworkService {
     let result = await this.fromSilo(rest, query);
     // An expired poster link: ask Silo for a fresh one for that title, and try once more.
     const poster = rest.match(/^item-posters\/([^/?]+)$/);
-    if (result.status === 404 && poster && this.catalog) {
-      const fresh = await this.freshPosterLink(decodeURIComponent(poster[1]!));
+    // Only for titles Almanac knows: anyone can ask, and each refresh costs a call to Silo's admin API.
+    if (result.status === 404 && poster && this.catalog && this.knownPoster(poster[1]!)) {
+      const fresh = await this.freshPosterLink(poster[1]!);
       if (fresh) result = await this.fromSilo(rest, fresh.slice(fresh.indexOf('?')));
     }
     if (result.status === 200 && result.body) this.write(key, result.body, result.type!);
@@ -79,7 +102,11 @@ export class ArtworkService {
   }
 
   private async fromSilo(rest: string, query: string): Promise<ArtworkResult> {
-    await this.slot();
+    try {
+      await this.slot();
+    } catch {
+      return { status: 503, retryAfter: 5 };
+    }
     try {
       const res = await this.fetchImpl(`${this.siloUrl!.replace(/\/+$/, '')}/api/v2/${rest}${query.startsWith('?') ? query : ''}`, {
         headers: { Accept: 'image/*', 'User-Agent': 'Almanac' },
@@ -90,7 +117,7 @@ export class ArtworkService {
       }
       const type = res.headers.get('content-type') ?? '';
       if (!res.ok) return { status: res.status === 404 ? 404 : 502 };
-      if (!/^image\//i.test(type)) return { status: 502 };
+      if (!IMAGE_TYPE.test(type)) return { status: 502 };
       const body = Buffer.from(await res.arrayBuffer());
       if (body.length > MAX_BYTES) return { status: 502 };
       return { status: 200, body, type };
@@ -109,13 +136,21 @@ export class ArtworkService {
       if (!link || !link.startsWith('/api/artwork/item-posters/')) return null;
       // Every row using this poster (a show's episodes share it) gets the new link.
       this.db
-        .prepare("UPDATE catalog_items SET poster_url = ? WHERE poster_url LIKE '/api/artwork/item-posters/' || ? || '?%'")
-        .run(link, contentId);
+        .prepare("UPDATE catalog_items SET poster_url = ? WHERE poster_url LIKE '/api/artwork/item-posters/' || ? || '?%' ESCAPE '\\'")
+        .run(link, likeEscape(contentId));
       return link;
     } catch (err) {
       this.log(`Couldn’t refresh a poster link: ${err instanceof Error ? err.message : String(err)}`);
       return null;
     }
+  }
+
+  private knownPoster(contentId: string): boolean {
+    return Boolean(
+      this.db
+        .prepare("SELECT 1 FROM catalog_items WHERE poster_url LIKE '/api/artwork/item-posters/' || ? || '?%' ESCAPE '\\' LIMIT 1")
+        .get(likeEscape(contentId)),
+    );
   }
 
   // --- The copies -----------------------------------------------------------------
@@ -168,6 +203,7 @@ export class ArtworkService {
       this.active++;
       return;
     }
+    if (this.waiting.length >= MAX_WAITING) throw new Busy();
     await new Promise<void>((resolve) => this.waiting.push(resolve));
     this.active++;
   }
@@ -176,4 +212,10 @@ export class ArtworkService {
     this.active--;
     this.waiting.shift()?.();
   }
+}
+
+class Busy extends Error {}
+
+function likeEscape(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }

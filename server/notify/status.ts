@@ -94,6 +94,15 @@ export class StatusBoard {
     if (input.pageUrl !== undefined) {
       const value = (input.pageUrl ?? '').trim();
       if (value) parsePageUrl(value); // throws a readable error
+      // The service token only ever goes to the host it was entered for.
+      const host = (u: string | null) => {
+        try {
+          return u ? new URL(u).origin : null;
+        } catch {
+          return null;
+        }
+      };
+      if (host(value || null) !== host(next.pageUrl)) Object.assign(next, { accessClientId: null, accessClientSecret: null });
       next.pageUrl = value || null;
     }
     if (input.webhookUrl === null || input.webhookUrl === '') Object.assign(next, { webhookUrl: null, messageId: null });

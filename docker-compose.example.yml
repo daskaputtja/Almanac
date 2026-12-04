@@ -4,11 +4,25 @@ services:
     container_name: almanac
     restart: unless-stopped
     ports:
-      - "8191:8191"
+      # This server only: put a reverse proxy (Caddy, nginx) in front for HTTPS.
+      # Docker's published ports skip the firewall, so don't open this to everyone.
+      - "127.0.0.1:8191:8191"
     environment:
       SILO_URL: https://silo.example.com
       SILO_API_KEY: sa_your_key_here
       # Behind a reverse proxy (recommended for access from the internet):
       # TRUST_PROXY: "true"
+      # Cloudflare in front of that proxy: count it too.
+      # TRUSTED_PROXY_HOPS: "2"
     volumes:
       - ./almanac-data:/data
+    # Limits on what the container may do.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 2g
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }

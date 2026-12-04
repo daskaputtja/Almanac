@@ -1,5 +1,6 @@
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 import { streamSSE } from 'hono/streaming';
 import type { HistoryQuery, HistorySort } from '../shared/history.js';
@@ -34,7 +35,7 @@ import type { AutoRequests } from './suspensions/auto.js';
 import type { ArtworkService } from './library/artwork.js';
 import type { TelegramService } from './notify/telegram.js';
 import { FailureLimiter } from './auth/rateLimit.js';
-import { getConnInfo } from '@hono/node-server/conninfo';
+import { clientIp, limitKey } from './auth/clientIp.js';
 import type { Context } from 'hono';
 import { PORTAL_API_VERSION } from '../shared/portal.js';
 import type { StaffAlerts } from './notify/staff.js';
@@ -147,7 +148,7 @@ function userWithoutIps(user: UserDetail): UserDetail {
 }
 
 export function createApp(
-  config: Pick<Config, 'webRoot' | 'trustProxy' | 'secureCookies'> & { siloUrl?: string },
+  config: Pick<Config, 'webRoot' | 'trustProxy' | 'secureCookies'> & Partial<Pick<Config, 'proxyHops' | 'clientIpHeader'>> & { siloUrl?: string },
   { auth, monitor, history, historySync, stats, users, library, moderation, overview, recap, load, transcodes, trending, shares, geo, notifier, metadata, accounts, reliability, capacity, health, portalApi, autoRequests, artwork, telegram, staff, suspensions, board, statusBoard, push }: AppServices,
 ) {
   const app = new Hono<AuthEnv>();
@@ -170,13 +171,18 @@ export function createApp(
       },
       referrerPolicy: 'no-referrer',
       crossOriginEmbedderPolicy: false,
+      permissionsPolicy: { camera: [], microphone: [], geolocation: [], payment: [], usb: [] },
     }),
   );
 
+  // Nothing Almanac accepts is anywhere near this big; refuse before reading it all.
+  app.use('/api/*', bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.json({ error: 'That request is too large.' }, 413) }));
+
   // Health checks stay open so Docker can probe the container.
+  // Anyone can ask, so it says only whether things are working, not why (errors name internal addresses).
   app.get('/api/health', (c) => {
     const { fetchedAt, error } = monitor.current();
-    return c.json({ status: error ? 'degraded' : 'ok', fetchedAt, error });
+    return c.json({ status: error ? 'degraded' : 'ok', fetchedAt });
   });
 
   // The phone app checks an address is an Almanac before asking anyone to sign in.
@@ -203,7 +209,13 @@ export function createApp(
     }
     return new Response(new Uint8Array(result.body!), {
       status: 200,
-      headers: { 'Content-Type': result.type!, 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff', ...(result.etag ? { ETag: result.etag } : {}) },
+      headers: {
+        'Content-Type': result.type!,
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
+        // An image, never a page: nothing in it may run even if opened directly.
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        ...(result.etag ? { ETag: result.etag } : {}) },
     });
   });
 
@@ -217,17 +229,7 @@ export function createApp(
 
   // ----- The billing portal's API: its own key, no session, never any IP addresses -----
   const portalFailures = new FailureLimiter(20, 15 * 60_000);
-  const clientAddress = (c: Context): string => {
-    if (config.trustProxy) {
-      const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
-      if (forwarded) return forwarded;
-    }
-    try {
-      return getConnInfo(c).remote.address ?? 'unknown';
-    } catch {
-      return 'unknown'; // not running under the Node server (tests)
-    }
-  };
+  const clientAddress = (c: Context): string => limitKey(clientIp(c, config));
   app.use('/api/portal/v1/*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
     const who = clientAddress(c);

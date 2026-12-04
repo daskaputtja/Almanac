@@ -13,6 +13,10 @@ export interface Config {
   /** Creates the first Almanac account on startup if there are none yet. */
   bootstrapUser: { username: string; password: string } | null;
   trustProxy: boolean;
+  /** Proxies in front of Almanac that add to X-Forwarded-For (TRUSTED_PROXY_HOPS, default 1). */
+  proxyHops: number;
+  /** A header holding the visitor's address set by the outermost proxy (CLIENT_IP_HEADER, e.g. cf-connecting-ip). */
+  clientIpHeader: string | null;
   /** Look up where viewers are with a local copy of DB-IP's free database. */
   geolocation: boolean;
   secureCookies: 'auto' | 'always' | 'never';
@@ -84,6 +88,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databasePath: join(env.DATA_DIR ?? 'data', mock ? 'almanac-demo.db' : 'almanac.db'),
     bootstrapUser: username ? { username, password } : null,
     trustProxy: bool(env.TRUST_PROXY),
+    proxyHops: Math.min(5, Math.max(1, Number.parseInt(env.TRUSTED_PROXY_HOPS ?? '1', 10) || 1)),
+    clientIpHeader: env.CLIENT_IP_HEADER?.trim().toLowerCase() || null,
     geolocation: !['0', 'false', 'no', 'off'].includes((env.GEOLOCATION ?? 'on').trim().toLowerCase()),
     secureCookies: secureCookies as Config['secureCookies'],
     webRoot: env.ALMANAC_WEB_ROOT ?? 'dist/web',

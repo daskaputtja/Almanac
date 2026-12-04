@@ -8,7 +8,6 @@
 set -euo pipefail
 
 INSTALL_DIR=${ALMANAC_DIR:-/opt/almanac}
-SELF_URL=https://raw.githubusercontent.com/daskaputtja/Almanac/main/deploy/update.sh
 QUIET=false
 [ "${1:-}" = "--quiet" ] && QUIET=true
 
@@ -20,6 +19,50 @@ fail() { printf '\033[31m  ✗ %s\033[0m\n' "$*" >&2; exit 1; }
 [ -f "$INSTALL_DIR/docker-compose.yml" ] || fail "Almanac isn't installed in $INSTALL_DIR. Run the installer first."
 cd "$INSTALL_DIR"
 
+# --- Locking down the containers (once) -------------------------------------------
+# Docker Compose reads docker-compose.override.yml next to docker-compose.yml by
+# itself, so older installs get the same limits as new ones without touching
+# their settings. Someone's own override file is left alone.
+HARDENED=false
+chmod 700 "$INSTALL_DIR" "$INSTALL_DIR/data" 2>/dev/null || true
+[ -f .env ] && chmod 600 .env
+if [ ! -f docker-compose.override.yml ]; then
+  {
+    cat <<'YAML'
+# Written by almanac-update: limits on what the containers may do.
+# Delete this file to remove them (it won't be written again).
+services:
+  almanac:
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 2g
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+YAML
+    if grep -q '^  caddy:' docker-compose.yml; then
+      cat <<'YAML'
+  caddy:
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+YAML
+    fi
+  } > docker-compose.override.yml
+  if docker compose config -q 2>/dev/null; then
+    HARDENED=true
+  else
+    rm -f docker-compose.override.yml
+    say "Couldn't add the container limits to this install's settings; carrying on without them."
+  fi
+fi
+
 running_image() { docker inspect --format '{{.Image}}' almanac 2>/dev/null || true; }
 before=$(running_image)
 
@@ -28,7 +71,7 @@ if grep -q '^ALMANAC_IMAGE=almanac:local' .env 2>/dev/null; then
   say "Fetching the latest code…"
   [ -d src/.git ] || git clone -q --depth 1 https://github.com/daskaputtja/Almanac.git src
   git -C src fetch -q --depth 1 origin main
-  if [ "$(git -C src rev-parse HEAD)" = "$(git -C src rev-parse FETCH_HEAD)" ] && [ -n "$before" ]; then
+  if [ "$(git -C src rev-parse HEAD)" = "$(git -C src rev-parse FETCH_HEAD)" ] && [ -n "$before" ] && ! $HARDENED; then
     say "Already up to date."
     exit 0
   fi
@@ -43,7 +86,7 @@ fi
 docker compose up -d >/dev/null 2>&1
 after=$(running_image)
 if [ "$before" = "$after" ]; then
-  say "Already up to date."
+  if $HARDENED; then ok "Almanac's container now runs with tighter limits (see $INSTALL_DIR/docker-compose.override.yml)."; else say "Already up to date."; fi
   exit 0
 fi
 
@@ -57,10 +100,3 @@ docker logs --since 2m almanac 2>&1 | grep -q "Almanac is running" || {
 }
 docker image prune -f >/dev/null 2>&1 || true
 ok "Almanac updated $(date '+%Y-%m-%d %H:%M'). Refresh the page in your browser to see what's new."
-
-# Keep this script itself current (best effort).
-tmp=$(mktemp)
-if curl -fsSL -m 20 "$SELF_URL" -o "$tmp" 2>/dev/null && head -1 "$tmp" | grep -q '^#!/usr/bin/env bash'; then
-  install -m 755 "$tmp" /usr/local/bin/almanac-update
-fi
-rm -f "$tmp"

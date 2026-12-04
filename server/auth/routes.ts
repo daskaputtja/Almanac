@@ -1,8 +1,8 @@
-import { getConnInfo } from '@hono/node-server/conninfo';
 import { type Context, Hono, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import QRCode from 'qrcode';
 import { type Permission, can, isRole, permissionsFor } from '../../shared/permissions.js';
+import { type ProxyOptions, clientIp, limitKey } from './clientIp.js';
 import { FailureLimiter } from './rateLimit.js';
 import { AuthError, type AuthService, type ClientInfo, type Session } from './service.js';
 import { otpauthUrl } from './totp.js';
@@ -11,9 +11,7 @@ export const SESSION_COOKIE = 'almanac_session';
 /** Every request that changes something must carry this header. Browsers won't let another site add it. */
 export const CSRF_HEADER = 'x-almanac';
 
-export interface AuthOptions {
-  /** Trust X-Forwarded-For / X-Forwarded-Proto from a reverse proxy. */
-  trustProxy: boolean;
+export interface AuthOptions extends ProxyOptions {
   /** `auto` marks cookies Secure when the request came over HTTPS. */
   secureCookies: 'auto' | 'always' | 'never';
 }
@@ -38,15 +36,7 @@ export function createAuth(auth: AuthService, options: AuthOptions) {
   const userFailures = new FailureLimiter(10, 15 * 60_000);
 
   const client = (c: Context): ClientInfo => {
-    let ip: string | null = null;
-    if (options.trustProxy) ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || null;
-    if (!ip) {
-      try {
-        ip = getConnInfo(c).remote.address ?? null;
-      } catch {
-        ip = null; // not running under the Node server (tests)
-      }
-    }
+    const ip = clientIp(c, options);
     return { ip, userAgent: c.req.header('user-agent') ?? null };
   };
 
@@ -84,17 +74,19 @@ export function createAuth(auth: AuthService, options: AuthOptions) {
     });
 
   /** Refuse with 429 if this IP (or username) has failed too often. */
+  // The same name however it's typed, so " admin" doesn't get its own allowance.
+  const nameKey = (username: string) => username.trim().toLowerCase();
   const checkLimits = (c: Context, username?: string) => {
-    const ip = client(c).ip ?? 'unknown';
-    const wait = Math.max(ipFailures.retryAfter(ip), username ? userFailures.retryAfter(username.toLowerCase()) : 0);
+    const ip = limitKey(client(c).ip);
+    const wait = Math.max(ipFailures.retryAfter(ip), username ? userFailures.retryAfter(nameKey(username)) : 0);
     if (wait > 0) {
       c.header('Retry-After', String(wait));
       throw new AuthError(`Too many failed attempts. Try again in ${Math.ceil(wait / 60)} minute${wait > 60 ? 's' : ''}.`, 429);
     }
   };
   const recordFailure = (c: Context, username?: string) => {
-    ipFailures.fail(client(c).ip ?? 'unknown');
-    if (username) userFailures.fail(username.toLowerCase());
+    ipFailures.fail(limitKey(client(c).ip));
+    if (username) userFailures.fail(nameKey(username));
   };
 
   const body = async <T,>(c: Context): Promise<Partial<T>> => {

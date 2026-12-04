@@ -67,3 +67,25 @@ describe('artwork', () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe('which artwork paths are passed on', () => {
+  it('allows Silo’s poster IDs and nested artwork keys, and nothing that steps outside them', async () => {
+    const { isArtworkPath } = await import('../server/library/artwork.js');
+    expect(isArtworkPath('item-posters/tmdb-movie-12345')).toBe(true);
+    expect(isArtworkPath('artwork/tmdb/movies/603/poster.jpg')).toBe(true);
+    expect(isArtworkPath('artwork/local/movies/The%20Matrix%20(1999)/poster.jpg')).toBe(true);
+    for (const bad of [
+      'item-posters/1/extra',
+      'item-posters/a%2Fb',
+      'artwork/..',
+      'artwork/a/%2e%2e/b',
+      'artwork/a%2Fb',
+      'artwork/a%5Cb',
+      'admin/sessions',
+      'artwork/a/b?x=1',
+      `artwork/${'a/'.repeat(10)}b`,
+    ]) {
+      expect(isArtworkPath(bad), bad).toBe(false);
+    }
+  });
+});

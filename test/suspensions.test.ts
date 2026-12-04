@@ -159,3 +159,21 @@ describe('automatic suspension requests', () => {
     expect(() => auto.update(['many_networks'], 'admin')).toThrow(/can become serious/);
   });
 });
+
+describe('billing portal secrets stay with their address', () => {
+  it('forgets the signing secret and WHMCS credentials when the address moves to another host', async () => {
+    const { openDatabase } = await import('../server/db/database.js');
+    const { SuspensionService } = await import('../server/suspensions/suspensions.js');
+    const s = new SuspensionService(openDatabase(':memory:'), { note: () => {} }, (() => Promise.reject(new Error('offline'))) as never);
+    s.configure({ url: 'https://portal.example.com/hook', secret: 'x'.repeat(32) }, 'admin');
+    s.configure({ url: 'https://portal.example.com/other' }, 'admin');
+    expect(s.portal().secretSet).toBe(true);
+    s.configure({ url: 'https://elsewhere.example.net/hook' }, 'admin');
+    expect(s.portal().secretSet).toBe(false);
+
+    s.configure({ kind: 'whmcs', whmcs: { url: 'https://billing.example.com', identifier: 'id', secret: 'sec' } }, 'admin');
+    s.configure({ whmcs: { url: 'https://evil.example.net' } }, 'admin');
+    expect(s.portal().whmcs?.secretSet).toBe(false);
+    expect(() => s.configure({ whmcs: { url: 'http://internal/x#' } }, 'admin')).toThrow();
+  });
+});

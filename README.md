@@ -164,13 +164,20 @@ services:
     container_name: almanac
     restart: unless-stopped
     ports:
-      - "8191:8191"
+      - "127.0.0.1:8191:8191"   # this server only; your reverse proxy serves it with HTTPS
     environment:
       SILO_URL: https://silo.example.com
       SILO_API_KEY: sa_your_key_here
+      TRUST_PROXY: "true"
     volumes:
       - ./almanac-data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 ```
+
+Docker's published ports skip the server's firewall, so `"8191:8191"` would put Almanac on the internet without HTTPS. Keep `127.0.0.1:` unless it's only on your home network. [docker-compose.example.yml](docker-compose.example.yml) has the full set of limits.
 
 ### 3. Create your account
 
@@ -179,7 +186,7 @@ services:
    docker logs almanac
    ```
    Look for `You'll need this setup code: XXXX-XXXX-XXXX`. A new code is printed each time Almanac starts, until the first account exists.
-2. Open `http://your-server:8191`, enter the setup code, and choose a username and password (at least 12 characters).
+2. Open Almanac (the address your reverse proxy serves, or `http://localhost:8191` on the server itself), enter the setup code, and choose a username and password (at least 12 characters).
 3. Scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, Authy, 1Password, Bitwarden and so on), then type in the 6-digit code it shows.
 4. Save your 10 recovery codes somewhere safe. Each one signs you in once if you don't have your phone.
 
@@ -193,7 +200,9 @@ The `/data` volume holds Almanac's database. Keep it, or Almanac will have to im
 |---|---|---|---|
 | `SILO_URL` | Yes | | Your Silo server's address, e.g. `https://silo.example.com` |
 | `SILO_API_KEY` | Yes | | The API key from step 1 |
-| `TRUST_PROXY` | No | `false` | Set to `true` behind a reverse proxy, so Almanac sees visitors' real IP addresses and HTTPS |
+| `TRUST_PROXY` | No | `false` | Set to `true` behind a reverse proxy, so Almanac sees visitors' real IP addresses and HTTPS. Only when Almanac can't be reached except through that proxy |
+| `TRUSTED_PROXY_HOPS` | No | `1` | How many proxies add to `X-Forwarded-For` in front of Almanac. Almanac reads the visitor's address from the end of that header, where a visitor can't forge it. Use `2` for Cloudflare in front of your own proxy |
+| `CLIENT_IP_HEADER` | No | | A header your outermost proxy sets to the visitor's address, e.g. `cf-connecting-ip`. Only if Almanac (and your proxy) can't be reached except through it, or visitors could fake their address |
 | `GEOLOCATION` | No | `on` | Set to `off` to turn off the viewer map. When on, Almanac downloads DB-IP's free city database (about 130 MB) and network operator database (about 10 MB) once a month. Off also turns off VPN detection |
 | `SECURE_COOKIES` | No | `auto` | `auto` marks the sign-in cookie HTTPS-only when the request came over HTTPS; or `always` / `never` |
 | `ALMANAC_USERNAME` | No | | Creates the first account on startup instead of using the setup page. You still set up 2FA at first sign-in |

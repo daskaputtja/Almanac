@@ -84,7 +84,9 @@ ok "Docker $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo i
 # --- Silo API key --------------------------------------------------------------
 
 bold "Checking the Silo API key"
-code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -H "Authorization: Bearer $SILO_API_KEY" "$SILO_URL/api/v2/admin/sessions?limit=1" || echo 000)
+# The key goes in on stdin, so other users on this server can't see it in the process list.
+silo_status() { printf 'Authorization: Bearer %s\n' "$SILO_API_KEY" | curl -s -o /dev/null -w '%{http_code}' -m 20 -H @- "$SILO_URL$1" || echo 000; }
+code=$(silo_status "/api/v2/admin/sessions?limit=1")
 case "$code" in
   200) ok "Silo accepted the key." ;;
   401) fail "Silo says the key is wrong. Check you copied all of it." ;;
@@ -92,7 +94,7 @@ case "$code" in
   000) fail "Couldn't reach $SILO_URL from this server." ;;
   *) warn "Silo answered $code. Carrying on, but check Almanac's log if nothing shows up." ;;
 esac
-code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -H "Authorization: Bearer $SILO_API_KEY" "$SILO_URL/api/v2/user/libraries" || echo 000)
+code=$(silo_status "/api/v2/user/libraries")
 [ "$code" = 200 ] && ok "Library names are readable." || warn "The key lacks libraries:read, so libraries will show as numbers. Everything else works."
 
 # --- DNS -----------------------------------------------------------------------
@@ -130,6 +132,7 @@ fi
 bold "Writing $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR/data"
 chown 1000:1000 "$INSTALL_DIR/data"   # the container runs as the "node" user
+chmod 700 "$INSTALL_DIR" "$INSTALL_DIR/data"   # passwords, sessions and viewers' addresses live here
 umask 077
 cat > "$INSTALL_DIR/.env" <<EOF
 ALMANAC_DOMAIN=$DOMAIN
@@ -151,11 +154,26 @@ services:
       TRUST_PROXY: "true"
     volumes:
       - ./data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 2g
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 
   caddy:
     image: caddy:2
     container_name: almanac-caddy
     restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
     ports:
       - "80:80"
       - "443:443"
@@ -179,6 +197,15 @@ services:
       TRUST_PROXY: "true"
     volumes:
       - ./data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 2g
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 EOF
 fi
 ok "Settings saved (the API key is in $INSTALL_DIR/.env, readable by root only)."

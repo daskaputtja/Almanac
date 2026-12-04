@@ -24,9 +24,19 @@ export class FailureLimiter {
     recent.push(now);
     this.failures.set(key, recent);
     if (this.failures.size > this.maxKeys) {
-      // Drop the oldest key rather than grow without limit.
-      const first = this.failures.keys().next().value;
-      if (first !== undefined) this.failures.delete(first);
+      // Drop the oldest key that isn't blocked, rather than grow without limit.
+      // Blocked keys stay, so flooding with junk can't lift someone's block.
+      for (const [k, times] of this.failures) {
+        if (k !== key && times.filter((t) => now - t < this.windowMs).length < this.maxFailures) {
+          this.failures.delete(k);
+          break;
+        }
+      }
+      // A hard ceiling all the same, so memory can't grow without end.
+      if (this.failures.size > this.maxKeys * 5) {
+        const first = this.failures.keys().next().value;
+        if (first !== undefined) this.failures.delete(first);
+      }
     }
   }
 
