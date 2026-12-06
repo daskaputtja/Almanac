@@ -1,5 +1,6 @@
 # Weekly pull requests for out-of-date or vulnerable dependencies, base images
-# and GitHub Actions. Security fixes are raised as soon as GitHub knows of them.
+# and GitHub Actions, one per kind so they don't pile up. Security fixes are
+# raised as soon as GitHub knows of them.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -9,9 +10,15 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+      major:
+        update-types: [major]
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly, day: monday }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly, day: monday }
+    groups:
+      # All build steps in one pull request; CodeQL's two steps must move together.
+      actions:
+        patterns: ['*']
