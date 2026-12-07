@@ -63,15 +63,27 @@ YAML
   fi
 fi
 
-running_image() { docker inspect --format '{{.Image}}' almanac 2>/dev/null || true; }
+running_image() { docker inspect --format '{{.Image}}' "${1:-almanac}" 2>/dev/null || true; }
 before=$(running_image)
+
+# Caddy faces the internet and handles HTTPS, so keep it patched too.
+CADDY_NEW=false
+caddy_before=$(running_image almanac-caddy)
+if [ -n "$caddy_before" ] && grep -q '^  caddy:' docker-compose.yml; then
+  if docker compose pull -q caddy >/dev/null 2>&1; then
+    caddy_image=$(docker compose config --images caddy 2>/dev/null | head -1)
+    [ -n "$caddy_image" ] && [ "$(docker image inspect --format '{{.Id}}' "$caddy_image" 2>/dev/null)" != "$caddy_before" ] && CADDY_NEW=true
+  else
+    say "Couldn't download the latest Caddy; keeping the current one."
+  fi
+fi
 
 if grep -q '^ALMANAC_IMAGE=almanac:local' .env 2>/dev/null; then
   # Built on this server (the published image wasn't downloadable when it was installed).
   say "Fetching the latest code…"
   [ -d src/.git ] || git clone -q --depth 1 https://github.com/daskaputtja/Almanac.git src
   git -C src fetch -q --depth 1 origin main
-  if [ "$(git -C src rev-parse HEAD)" = "$(git -C src rev-parse FETCH_HEAD)" ] && [ -n "$before" ] && ! $HARDENED; then
+  if [ "$(git -C src rev-parse HEAD)" = "$(git -C src rev-parse FETCH_HEAD)" ] && [ -n "$before" ] && ! $HARDENED && ! $CADDY_NEW; then
     say "Already up to date."
     exit 0
   fi
@@ -85,6 +97,7 @@ fi
 
 docker compose up -d >/dev/null 2>&1
 after=$(running_image)
+$CADDY_NEW && ok "Caddy (HTTPS) updated."
 if [ "$before" = "$after" ]; then
   if $HARDENED; then ok "Almanac's container now runs with tighter limits (see $INSTALL_DIR/docker-compose.override.yml)."; else say "Already up to date."; fi
   exit 0
