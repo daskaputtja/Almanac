@@ -37,6 +37,7 @@ import { setArtworkBases } from './notify/discord.js';
 import { ArtworkService } from './library/artwork.js';
 import { TelegramService } from './notify/telegram.js';
 import { AutoRequests } from './suspensions/auto.js';
+import { LimitsService } from './limits/limits.js';
 
 let config;
 try {
@@ -210,7 +211,29 @@ moderation.onFlagEvents((events) => {
 reliability.start();
 capacity.start();
 
-const app = createApp(config, { auth, monitor, history, historySync, stats, users, library, moderation, overview, recap, load, transcodes, trending: new TrendingService(db), shares: new RecapShares(db, recap), geo, notifier, metadata, accounts, reliability, capacity, health, portalApi, autoRequests, artwork, telegram, staff, suspensions, board, statusBoard, push });
+// Stream and download limits. Off until an admin sets one; acts only with its own Silo key.
+const limits = new LimitsService(db, {
+  siloUrl: silo ? config.siloUrl : null,
+  tellStaff: (a) => {
+    const base = staff.baseUrl();
+    void staff
+      .post(
+        {
+          title: `${a.watchOnly ? 'Would have ' : ''}${a.kind === 'stream' ? (a.watchOnly ? 'ended a stream' : 'Stream ended') : a.watchOnly ? 'cancelled a download' : 'Download cancelled'}: ${a.username ?? a.userId}`,
+          description: a.detail + (a.watchOnly ? '\nWatch-only mode is on, so nothing was changed in Silo.' : ''),
+          color: a.watchOnly ? 0x737373 : 0xfab219,
+          footer: { text: 'Almanac · limits' },
+          timestamp: a.at,
+        },
+        base ? [{ label: 'Open in Almanac', url: `${base}/users/${encodeURIComponent(a.userId)}` }] : [],
+      )
+      .catch((err) => console.log(`Limit alert not sent: ${err instanceof Error ? err.message : String(err)}`));
+  },
+});
+monitor.subscribe((snapshot) => void limits.onSnapshot(snapshot).catch((err) => console.log(`Limits: ${err instanceof Error ? err.message : String(err)}`)));
+limits.start();
+
+const app = createApp(config, { auth, monitor, history, historySync, stats, users, library, moderation, overview, recap, load, transcodes, trending: new TrendingService(db), shares: new RecapShares(db, recap), geo, notifier, metadata, accounts, reliability, capacity, health, portalApi, autoRequests, artwork, telegram, staff, suspensions, board, statusBoard, push, limits });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   console.log(`Almanac is running on http://localhost:${info.port}`);
   console.log(config.mock ? 'Using mock Silo data.' : `Watching Silo at ${config.siloUrl}`);
@@ -237,6 +260,7 @@ function shutdown() {
   statusBoard.stop();
   reliability.stop();
   capacity.stop();
+  limits.stop();
   server.close(() => {
     db.close();
     process.exit(0);

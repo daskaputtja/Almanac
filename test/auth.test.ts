@@ -413,7 +413,7 @@ describe('roles', () => {
     const { c } = await setUp();
     const state = (await c.get('/api/auth/state')).json!;
     expect(state.role).toBe('admin');
-    expect(state.permissions).toEqual(['viewIpAddresses', 'manageAccounts', 'manageNotifications', 'moderate', 'manageAllNotes', 'configureFlags', 'shareRecaps', 'requestSuspension', 'reviewSuspension', 'configureBilling', 'configureCapacity']);
+    expect(state.permissions).toEqual(['viewIpAddresses', 'manageAccounts', 'manageNotifications', 'moderate', 'manageAllNotes', 'configureFlags', 'shareRecaps', 'requestSuspension', 'reviewSuspension', 'configureBilling', 'configureCapacity', 'configureLimits']);
   });
 
   it('tells a mod what they can do', async () => {

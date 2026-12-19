@@ -17,6 +17,8 @@ Almanac is an **assistant**, not a billing platform and not an enforcer.
 
 A good test for new ideas: if something would make Almanac decide or charge on its own, it belongs somewhere else.
 
+**The one exception you can switch on: limits.** If you want them, Almanac can end streams that run too long and cancel downloads past a size limit. They are off until an admin sets them, they start in watch-only mode, and they use a second Silo key that you create for them. The read-only key keeps doing everything else. See [Limits](#limits-admins-opt-in).
+
 ![The Almanac Activity page, showing live streams with demo data](docs/activity.png)
 
 ![The Almanac History page, showing past plays with demo data](docs/history.png)
@@ -81,6 +83,15 @@ A good test for new ideas: if something would make Almanac decide or charge on i
 Networks are compared rather than exact IP addresses (IPv4 /24, IPv6 /64, and all private addresses count as one home network), so phones changing address don't cause flags. A device only counts in one place at a time, a stream that timed out stops counting 10 minutes before Silo gave up on it, and web browsers count as one device per network, so a phone switching from Wi-Fi to mobile data or a cleared browser doesn't look like sharing. Flags for streams at the same time say which countries they were in (and which towns, for admins). Mods see the counts and evidence but never the addresses.
 
 **VPNs:** Almanac looks up who operates each address (DB-IP's free ASN database, on your own server). VPN services run on data-centre networks (M247, Datacamp, PacketHub, Proton and so on), not home or mobile broadband, so a VPN can be told apart from a household. Every VPN server counts as one network, and impossible travel ignores VPN locations, since a VPN server's location says nothing about where the viewer is. Activity shows a **VPN** badge; admins also see the operator on Activity, History and user pages. Plays from players that never report progress still count for the sharing checks (not for playback time), and players that don't say what they are show as **Unknown app**.
+
+### Limits (admins, opt-in)
+Set in **Settings → Stream and download limits**. Both are off until you set them.
+- **Stream limit:** end a stream once someone has watched for longer than you choose without a break, for example 4 hours. Counted per person and device. Breaks under 5 minutes don't count, so autoplaying episodes add up. Your message shows on their player.
+- **Download limit:** cancel downloads that take someone past a number of GB you choose, in 24 hours, 7 days, 30 days or ever. It counts everything they downloaded in that time, including downloads they've since deleted. Only downloads still on their way are cancelled; finished ones stay on the device. Checked every minute.
+- **Watch only** is on to begin with: Almanac lists what it would have done and changes nothing. Turn it off once the list looks right.
+- **Accounts left out:** the limits never apply to the accounts you pick.
+- Every action is listed in Settings and posted to the staff Discord channel, if you have one.
+- Limits need a **control key**: a second Silo API key, from an admin account, that may manage playback sessions and downloads. Almanac checks the key can do both before saving it, never shows it again, and only sends it to your `SILO_URL`. Without a key, Almanac can only watch.
 
 ### Yearly recap ✅
 - A "year in review" for each user and for the whole server: hours watched, plays, movies, episodes and active days

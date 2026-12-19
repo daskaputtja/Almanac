@@ -39,7 +39,9 @@ export type Permission =
   /** Connect Almanac to the billing portal. */
   | 'configureBilling'
   /** Set the server's limits for the capacity forecast. */
-  | 'configureCapacity';
+  | 'configureCapacity'
+  /** Set stream and download limits, which end streams and cancel downloads in Silo. */
+  | 'configureLimits';
 
 const GRANTS: Record<Permission, Role[]> = {
   viewIpAddresses: ['admin'],
@@ -53,6 +55,7 @@ const GRANTS: Record<Permission, Role[]> = {
   reviewSuspension: ['admin'],
   configureBilling: ['admin'],
   configureCapacity: ['admin'],
+  configureLimits: ['admin'],
 };
 
 export function can(role: Role | null | undefined, permission: Permission): boolean {

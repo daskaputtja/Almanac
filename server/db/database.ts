@@ -399,6 +399,22 @@ const MIGRATIONS: string[] = [
     );
     CREATE INDEX app_events_at ON app_events (at);
   `,
+  // Streams ended and downloads cancelled by the limits, or that would have been in watch-only mode.
+  `
+    CREATE TABLE limit_actions (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      at          TEXT NOT NULL,
+      kind        TEXT NOT NULL,      -- stream or download
+      target      TEXT NOT NULL,      -- Silo session or download id
+      user_id     TEXT NOT NULL,
+      username    TEXT,
+      detail      TEXT NOT NULL,
+      watch_only  INTEGER NOT NULL,
+      error       TEXT
+    );
+    CREATE UNIQUE INDEX limit_actions_target ON limit_actions (kind, target, watch_only);
+    CREATE INDEX limit_actions_at ON limit_actions (at);
+  `,
 ];
 
 export type Database = DatabaseSync;

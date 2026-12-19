@@ -32,6 +32,7 @@ import { CapacityError, type CapacityService } from './capacity/capacity.js';
 import type { PlaybackHealth } from './health/health.js';
 import { PortalApiError, type PortalApi } from './portal/portal.js';
 import type { AutoRequests } from './suspensions/auto.js';
+import { LimitsError, type LimitsService } from './limits/limits.js';
 import type { ArtworkService } from './library/artwork.js';
 import type { TelegramService } from './notify/telegram.js';
 import { FailureLimiter } from './auth/rateLimit.js';
@@ -76,6 +77,8 @@ export interface AppServices {
   health: PlaybackHealth;
   portalApi: PortalApi;
   autoRequests: AutoRequests;
+  /** Stream and download limits. Optional so older test setups still build an app. */
+  limits?: LimitsService;
   artwork: ArtworkService;
   telegram: TelegramService;
   staff: StaffAlerts;
@@ -149,7 +152,7 @@ function userWithoutIps(user: UserDetail): UserDetail {
 
 export function createApp(
   config: Pick<Config, 'webRoot' | 'trustProxy' | 'secureCookies'> & Partial<Pick<Config, 'proxyHops' | 'clientIpHeader'>> & { siloUrl?: string },
-  { auth, monitor, history, historySync, stats, users, library, moderation, overview, recap, load, transcodes, trending, shares, geo, notifier, metadata, accounts, reliability, capacity, health, portalApi, autoRequests, artwork, telegram, staff, suspensions, board, statusBoard, push }: AppServices,
+  { auth, monitor, history, historySync, stats, users, library, moderation, overview, recap, load, transcodes, trending, shares, geo, notifier, metadata, accounts, reliability, capacity, health, portalApi, autoRequests, artwork, telegram, staff, suspensions, board, statusBoard, push, limits }: AppServices,
 ) {
   const app = new Hono<AuthEnv>();
 
@@ -418,6 +421,7 @@ export function createApp(
     if (err instanceof SuspensionError) return c.json({ error: err.message }, err.status);
     if (err instanceof PushError) return c.json({ error: err.message }, 400);
     if (err instanceof PortalApiError) return c.json({ error: err.message }, err.status);
+    if (err instanceof LimitsError) return c.json({ error: err.message }, err.status);
     console.error(err);
     return c.json({ error: 'Something went wrong.' }, 500);
   });
@@ -684,6 +688,19 @@ export function createApp(
       return c.json({ ok: false, message: err instanceof Error ? err.message : String(err) });
     }
   });
+
+  // Stream and download limits: Almanac ends streams and cancels downloads with a separate Silo key. Admins only.
+  if (limits) {
+    app.get('/api/limits', requirePermission('configureLimits'), (c) => c.json(limits.view()));
+    app.post('/api/limits', requirePermission('configureLimits'), async (c) => c.json(await limits.update(await jsonBody(c), c.get('session').user.username)));
+    app.post('/api/limits/test', requirePermission('configureLimits'), async (c) => {
+      try {
+        return c.json({ ok: true, message: await limits.test() });
+      } catch (err) {
+        return c.json({ ok: false, message: err instanceof Error ? err.message : String(err) });
+      }
+    });
+  }
 
   app.all('/api/*', (c) => c.json({ error: 'Not found' }, 404));
 

@@ -78,7 +78,16 @@ export class SiloClient implements SessionSource, HistorySource, CatalogSource, 
     this.baseUrl = baseUrl.replace(/\/+$/, '');
   }
 
-  async get<T>(path: string, query: Record<string, string | number | string[] | undefined> = {}): Promise<T> {
+  get<T>(path: string, query: Record<string, string | number | string[] | undefined> = {}): Promise<T> {
+    return this.request<T>('GET', path, query);
+  }
+
+  /** A write. Only the separate control key used for limits ever makes one. */
+  post<T>(path: string, body: unknown): Promise<T> {
+    return this.request<T>('POST', path, {}, body);
+  }
+
+  private async request<T>(method: 'GET' | 'POST', path: string, query: Record<string, string | number | string[] | undefined>, body?: unknown): Promise<T> {
     const url = new URL(this.baseUrl + path);
     for (const [key, value] of Object.entries(query)) {
       if (Array.isArray(value)) for (const v of value) url.searchParams.append(key, v);
@@ -88,11 +97,16 @@ export class SiloClient implements SessionSource, HistorySource, CatalogSource, 
     let res: Response;
     try {
       res = await fetch(url, {
+        method,
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
           Accept: 'application/json',
           'User-Agent': 'Almanac',
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        // Reads behave as they always have; a write never follows a redirect.
+        redirect: method === 'GET' ? 'follow' : 'manual',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
@@ -100,6 +114,7 @@ export class SiloClient implements SessionSource, HistorySource, CatalogSource, 
       throw new SiloError(`Could not reach Silo at ${this.baseUrl}: ${reason}`, null);
     }
 
+    if (method !== 'GET' && res.status >= 300 && res.status < 400) throw new SiloError(`Silo answered ${path} with a redirect, which Almanac doesn’t follow. Check SILO_URL is Silo’s own address.`, res.status);
     if (!res.ok) {
       let detail = res.statusText;
       try {
@@ -215,27 +230,13 @@ export class SiloClient implements SessionSource, HistorySource, CatalogSource, 
   }
 
   async listDownloads(): Promise<SiloDownload[]> {
-    const items = await this.walkAll<SiloDownload>('/api/v2/admin/downloads/entries');
     // Keep what Almanac shows; drop paths, batch IDs and the like.
-    return items.map((d) => ({
-      id: d.id,
-      user_id: String(d.user_id),
-      username: d.username,
-      profile_id: d.profile_id,
-      device_id: d.device_id,
-      device_name: d.device_name,
-      content_id: d.content_id,
-      title: d.title,
-      media_type: d.media_type,
-      episode: d.episode ? { season_number: d.episode.season_number, episode_number: d.episode.episode_number, title: d.episode.title } : null,
-      status: d.status,
-      quality: d.quality,
-      file_size: d.file_size,
-      created_at: d.created_at,
-      completed_at: d.completed_at ?? null,
-      revoked_at: d.revoked_at,
-      created_client_ip: d.created_client_ip ?? null,
-    }));
+    return (await this.walkAll<SiloDownload>('/api/v2/admin/downloads/entries')).map(slimDownload);
+  }
+
+  /** Downloads in one state (preparing, ready, downloading…), across every account. */
+  async listDownloadsWithStatus(status: string): Promise<SiloDownload[]> {
+    return (await this.walkAll<SiloDownload>('/api/v2/admin/downloads/entries', 20, { status })).map(slimDownload);
   }
 
   async listDevices(): Promise<SiloDevice[]> {
@@ -253,11 +254,11 @@ export class SiloClient implements SessionSource, HistorySource, CatalogSource, 
   }
 
   /** Every page of a cursor-paged admin list. */
-  private async walkAll<T>(path: string, maxPages = 200): Promise<T[]> {
+  private async walkAll<T>(path: string, maxPages = 200, query: Record<string, string> = {}): Promise<T[]> {
     const items: T[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < maxPages; page++) {
-      const result = await this.get<SiloCollection<T>>(path, { limit: PAGE_SIZE, cursor });
+      const result = await this.get<SiloCollection<T>>(path, { ...query, limit: PAGE_SIZE, cursor });
       items.push(...result.items);
       cursor = result.page?.has_more ? result.page.next_cursor : undefined;
       if (!cursor) break;
@@ -289,6 +290,28 @@ export class SiloClient implements SessionSource, HistorySource, CatalogSource, 
       } },
     }));
   }
+}
+
+function slimDownload(d: SiloDownload): SiloDownload {
+  return {
+    id: d.id,
+    user_id: String(d.user_id),
+    username: d.username,
+    profile_id: d.profile_id,
+    device_id: d.device_id,
+    device_name: d.device_name,
+    content_id: d.content_id,
+    title: d.title,
+    media_type: d.media_type,
+    episode: d.episode ? { season_number: d.episode.season_number, episode_number: d.episode.episode_number, title: d.episode.title } : null,
+    status: d.status,
+    quality: d.quality,
+    file_size: d.file_size,
+    created_at: d.created_at,
+    completed_at: d.completed_at ?? null,
+    revoked_at: d.revoked_at,
+    created_client_ip: d.created_client_ip ?? null,
+  };
 }
 
 /** Silo's artwork paths, which Almanac passes on from its own address (see /api/artwork). */
