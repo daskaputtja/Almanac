@@ -4,10 +4,14 @@ import QRCode from 'qrcode';
 import { type Permission, can, isRole, permissionsFor } from '../../shared/permissions.js';
 import { type ProxyOptions, clientIp, limitKey } from './clientIp.js';
 import { FailureLimiter } from './rateLimit.js';
+import type { DiscordLogin } from './discord.js';
 import { AuthError, type AuthService, type ClientInfo, type Session } from './service.js';
 import { otpauthUrl } from './totp.js';
 
 export const SESSION_COOKIE = 'almanac_session';
+/** Ties a Discord sign-in to the browser that started it. */
+export const DISCORD_STATE_COOKIE = 'almanac_discord';
+const DISCORD_COOKIE_PATH = '/api/auth/';
 /** Every request that changes something must carry this header. Browsers won't let another site add it. */
 export const CSRF_HEADER = 'x-almanac';
 
@@ -30,7 +34,7 @@ export function requirePermission(permission: Permission): MiddlewareHandler<Aut
 /** Pending sign-ins live 10 minutes; full sessions 30 days. The cookie lasts as long. */
 const COOKIE_MAX_AGE = { pending: 10 * 60, full: 30 * 86_400 };
 
-export function createAuth(auth: AuthService, options: AuthOptions) {
+export function createAuth(auth: AuthService, options: AuthOptions, discord?: DiscordLogin) {
   // Wrong passwords and codes: per IP address and per username.
   const ipFailures = new FailureLimiter(20, 15 * 60_000);
   const userFailures = new FailureLimiter(10, 15 * 60_000);
@@ -150,6 +154,7 @@ export function createAuth(auth: AuthService, options: AuthOptions) {
       role: session?.stage === 'full' ? session.user.role : null,
       permissions: session?.stage === 'full' ? permissionsFor(session.user.role) : [],
       recoveryCodesLeft: session?.stage === 'full' ? auth.recoveryCodesLeft(session.user.id) : null,
+      discordLogin: Boolean(discord?.configured()),
     });
   });
 
@@ -219,8 +224,100 @@ export function createAuth(auth: AuthService, options: AuthOptions) {
     return c.json({ ok: true });
   });
 
+  // ----- Sign in with Discord -----
+
+  /** This site's address as the browser sees it; Discord sends people back here. */
+  const callbackUrl = (c: Context) => {
+    const host = (options.trustProxy && c.req.header('x-forwarded-host')?.split(',')[0]?.trim()) || c.req.header('host') || new URL(c.req.url).host;
+    return `${isHttps(c) ? 'https' : 'http'}://${host}/api/auth/discord/callback`;
+  };
+  const setDiscordState = (c: Context, state: string) =>
+    setCookie(c, DISCORD_STATE_COOKIE, state, { httpOnly: true, sameSite: 'Lax', secure: isHttps(c), path: DISCORD_COOKIE_PATH, maxAge: 10 * 60 });
+  const codeOf = (err: unknown) => (err instanceof AuthError && err.code) || (err instanceof AuthError && err.status === 429 ? 'limited' : 'failed');
+
+  // A link, not a form: the browser goes to Discord and comes back to the callback.
+  routes.get('/discord/login', (c) => {
+    try {
+      checkLimits(c);
+      if (!discord) throw new AuthError('Sign-in with Discord isn’t set up.', 404, 'off');
+      const { url, state } = discord.start('login', callbackUrl(c));
+      setDiscordState(c, state);
+      return c.redirect(url, 302);
+    } catch (err) {
+      return c.redirect(`/?discord_error=${codeOf(err)}`, 302);
+    }
+  });
+
+  routes.get('/discord/callback', async (c) => {
+    const cookieState = getCookie(c, DISCORD_STATE_COOKIE);
+    deleteCookie(c, DISCORD_STATE_COOKIE, { path: DISCORD_COOKIE_PATH });
+    let mode: 'login' | 'link' = 'login';
+    try {
+      checkLimits(c);
+      if (!discord) throw new AuthError('Sign-in with Discord isn’t set up.', 404, 'off');
+      const result = await discord.finish({ code: c.req.query('code'), state: c.req.query('state'), error: c.req.query('error') }, cookieState);
+      mode = result.mode;
+      if (result.mode === 'link') {
+        // Only the account that asked, still signed in on this browser, can finish linking.
+        const session = auth.getSession(tokenOf(c));
+        if (!session || session.stage !== 'full' || session.user.id !== result.userId) throw new AuthError('Sign in again, then link Discord.', 401, 'expired');
+        auth.linkDiscord(session.user.id, result.identity.id, result.identity.name);
+        return c.redirect('/settings?discord=linked', 302);
+      }
+      const { token } = auth.loginWithDiscord(result.identity.id, result.identity.name, client(c));
+      setSessionCookie(c, token, false);
+      return c.redirect('/', 302);
+    } catch (err) {
+      if (err instanceof AuthError && err.status === 401 && err.code !== 'cancelled') recordFailure(c);
+      if (!(err instanceof AuthError)) console.error(err);
+      return c.redirect(`${mode === 'link' ? '/settings' : '/'}?discord_error=${codeOf(err)}`, 302);
+    }
+  });
+
   // Account settings: signed in only.
   routes.use('/account/*', requireSession);
+
+  routes.get('/account/discord', (c) =>
+    c.json({ available: Boolean(discord?.configured()), linked: auth.discordOf(c.get('session').user.id) }),
+  );
+
+  // Linking adds a way in, so it needs a 2FA code, like changing the password.
+  routes.post('/account/discord/link', async (c) => {
+    checkLimits(c);
+    if (!discord?.configured()) throw new AuthError('Sign-in with Discord isn’t set up. An admin can turn it on in Settings.', 404);
+    const { code } = await body<{ code: string }>(c);
+    const session = c.get('session');
+    try {
+      auth.confirmWithCode(session.user.id, str(code));
+    } catch (err) {
+      if (err instanceof AuthError && err.status === 401) recordFailure(c);
+      throw err;
+    }
+    const { url, state } = discord.start('link', callbackUrl(c), session.user.id);
+    setDiscordState(c, state);
+    return c.json({ url });
+  });
+
+  routes.post('/account/discord/unlink', (c) => {
+    auth.unlinkDiscord(c.get('session').user.id);
+    return c.json({ ok: true });
+  });
+
+  // The Discord application Almanac signs in with: admins only.
+  routes.use('/discord/settings', requireSession, requirePermission('manageAccounts'));
+  routes.use('/discord/settings/*', requireSession, requirePermission('manageAccounts'));
+  const discordView = (c: Context) => ({ ...(discord?.view() ?? { configured: false, clientId: null, updatedBy: null, updatedAt: null }), redirectUri: callbackUrl(c) });
+  routes.get('/discord/settings', (c) => c.json(discordView(c)));
+  routes.post('/discord/settings', async (c) => {
+    if (!discord) throw new AuthError('Not available.', 404);
+    const input = await body<{ clientId: string; clientSecret: string }>(c);
+    await discord.update(input, c.get('session').user.username);
+    return c.json(discordView(c));
+  });
+  routes.post('/discord/settings/remove', (c) => {
+    discord?.remove();
+    return c.json(discordView(c));
+  });
 
   routes.get('/account/sessions', (c) => {
     const session = c.get('session');
@@ -304,6 +401,14 @@ export function createAuth(auth: AuthService, options: AuthOptions) {
   routes.post('/accounts/:id/password', async (c) => {
     const { password } = await confirmed(c);
     await auth.resetPasswordById(targetId(c), str(password));
+    return c.json({ ok: true });
+  });
+
+  routes.post('/accounts/:id/unlink-discord', async (c) => {
+    await confirmed(c);
+    const id = targetId(c);
+    if (!auth.accounts().some((a) => a.id === id)) throw new AuthError('No such account.', 404);
+    auth.unlinkDiscord(id);
     return c.json({ ok: true });
   });
 

@@ -6,6 +6,7 @@ import { AccountsSection } from '../components/AccountsSection';
 import { ThresholdsSection } from '../components/ThresholdsSection';
 import { AutoRequestsSection, BillingPortalSection } from '../components/Suspensions';
 import { LimitsSection } from '../components/LimitsSection';
+import { DiscordLinkSection, DiscordSettingsSection } from '../components/DiscordSections';
 import { ApiError, api } from '../lib/api';
 import { formatWhen } from '../lib/format';
 
@@ -31,11 +32,13 @@ export function SettingsPage() {
         </p>
       </div>
       {can('manageAccounts') && <AccountsSection onSelfChanged={refresh} />}
+      {can('manageAccounts') && <DiscordSettingsSection />}
       {can('configureFlags') && <ThresholdsSection />}
       {can('reviewSuspension') && <AutoRequestsSection />}
       {can('configureBilling') && <BillingPortalSection />}
       {can('configureLimits') && <LimitsSection />}
       <Sessions />
+      <DiscordLinkSection />
       <RecoverySection left={state.recoveryCodesLeft ?? 0} onChange={refresh} />
       <PasswordSection />
     </div>

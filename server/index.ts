@@ -38,6 +38,7 @@ import { ArtworkService } from './library/artwork.js';
 import { TelegramService } from './notify/telegram.js';
 import { AutoRequests } from './suspensions/auto.js';
 import { LimitsService } from './limits/limits.js';
+import { DiscordLogin } from './auth/discord.js';
 
 let config;
 try {
@@ -233,7 +234,7 @@ const limits = new LimitsService(db, {
 monitor.subscribe((snapshot) => void limits.onSnapshot(snapshot).catch((err) => console.log(`Limits: ${err instanceof Error ? err.message : String(err)}`)));
 limits.start();
 
-const app = createApp(config, { auth, monitor, history, historySync, stats, users, library, moderation, overview, recap, load, transcodes, trending: new TrendingService(db), shares: new RecapShares(db, recap), geo, notifier, metadata, accounts, reliability, capacity, health, portalApi, autoRequests, artwork, telegram, staff, suspensions, board, statusBoard, push, limits });
+const app = createApp(config, { auth, monitor, history, historySync, stats, users, library, moderation, overview, recap, load, transcodes, trending: new TrendingService(db), shares: new RecapShares(db, recap), geo, notifier, metadata, accounts, reliability, capacity, health, portalApi, autoRequests, artwork, telegram, staff, suspensions, board, statusBoard, push, limits, discordLogin: new DiscordLogin(db) });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   console.log(`Almanac is running on http://localhost:${info.port}`);
   console.log(config.mock ? 'Using mock Silo data.' : `Watching Silo at ${config.siloUrl}`);

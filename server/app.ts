@@ -33,6 +33,7 @@ import type { PlaybackHealth } from './health/health.js';
 import { PortalApiError, type PortalApi } from './portal/portal.js';
 import type { AutoRequests } from './suspensions/auto.js';
 import { LimitsError, type LimitsService } from './limits/limits.js';
+import type { DiscordLogin } from './auth/discord.js';
 import type { ArtworkService } from './library/artwork.js';
 import type { TelegramService } from './notify/telegram.js';
 import { FailureLimiter } from './auth/rateLimit.js';
@@ -79,6 +80,8 @@ export interface AppServices {
   autoRequests: AutoRequests;
   /** Stream and download limits. Optional so older test setups still build an app. */
   limits?: LimitsService;
+  /** Sign in with Discord. */
+  discordLogin?: DiscordLogin;
   artwork: ArtworkService;
   telegram: TelegramService;
   staff: StaffAlerts;
@@ -152,7 +155,7 @@ function userWithoutIps(user: UserDetail): UserDetail {
 
 export function createApp(
   config: Pick<Config, 'webRoot' | 'trustProxy' | 'secureCookies'> & Partial<Pick<Config, 'proxyHops' | 'clientIpHeader'>> & { siloUrl?: string },
-  { auth, monitor, history, historySync, stats, users, library, moderation, overview, recap, load, transcodes, trending, shares, geo, notifier, metadata, accounts, reliability, capacity, health, portalApi, autoRequests, artwork, telegram, staff, suspensions, board, statusBoard, push, limits }: AppServices,
+  { auth, monitor, history, historySync, stats, users, library, moderation, overview, recap, load, transcodes, trending, shares, geo, notifier, metadata, accounts, reliability, capacity, health, portalApi, autoRequests, artwork, telegram, staff, suspensions, board, statusBoard, push, limits, discordLogin }: AppServices,
 ) {
   const app = new Hono<AuthEnv>();
 
@@ -271,7 +274,7 @@ export function createApp(
   });
 
   // Sign-in. Everything under /api below this needs a signed-in session.
-  const { routes: authRoutes, csrf, requireSession } = createAuth(auth, config);
+  const { routes: authRoutes, csrf, requireSession } = createAuth(auth, config, discordLogin);
   app.use('/api/*', csrf);
   app.route('/api/auth', authRoutes);
   app.use('/api/*', requireSession);

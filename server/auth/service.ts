@@ -31,6 +31,8 @@ export interface AccountInfo {
   createdAt: string;
   /** Most recent activity of any of the account's sessions. */
   lastSeenAt: string | null;
+  /** The linked Discord account's name, if one is linked. */
+  discordName: string | null;
 }
 
 export interface Session {
@@ -60,6 +62,8 @@ export class AuthError extends Error {
   constructor(
     message: string,
     readonly status: 400 | 401 | 403 | 404 | 409 | 429 = 400,
+    /** A short name for the problem, for pages that can't show the message itself. */
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -321,11 +325,11 @@ export class AuthService {
   accounts(): AccountInfo[] {
     const rows = this.db
       .prepare(
-        `SELECT u.id, u.username, u.role, u.totp_enabled, u.created_at,
+        `SELECT u.id, u.username, u.role, u.totp_enabled, u.created_at, u.discord_name,
                 (SELECT MAX(last_seen_at) FROM auth_sessions s WHERE s.user_id = u.id AND s.stage = 'full') AS last_seen_at
          FROM auth_users u ORDER BY u.username COLLATE NOCASE`,
       )
-      .all() as { id: number; username: string; role: string; totp_enabled: number; created_at: string; last_seen_at: string | null }[];
+      .all() as { id: number; username: string; role: string; totp_enabled: number; created_at: string; last_seen_at: string | null; discord_name: string | null }[];
     return rows.map((r) => ({
       id: r.id,
       username: r.username,
@@ -333,7 +337,40 @@ export class AuthService {
       totpEnabled: r.totp_enabled === 1,
       createdAt: r.created_at,
       lastSeenAt: r.last_seen_at,
+      discordName: r.discord_name,
     }));
+  }
+
+  // ----- Discord sign-in -----
+
+  /**
+   * Discord vouched for this Discord account. Like a correct password, that only
+   * gets as far as the 2FA step. Accounts must be linked first; none are created.
+   */
+  loginWithDiscord(discordId: string, name: string, client: ClientInfo): { token: string; stage: SessionStage } {
+    const user = this.db.prepare('SELECT * FROM auth_users WHERE discord_id = ?').get(discordId) as UserRow | undefined;
+    if (!user) throw new AuthError('That Discord account isn’t linked to an Almanac account. Sign in with your password, then link it in Settings.', 401, 'unlinked');
+    // Setting up 2FA again (after a reset) needs the password, so Discord alone can't choose the new 2FA.
+    if (!user.totp_enabled) throw new AuthError('This account needs two-factor authentication set up again. Sign in with your password.', 401, 'needs-password');
+    this.db.prepare('UPDATE auth_users SET discord_name = ? WHERE id = ?').run(name, user.id);
+    return { token: this.createSession(user.id, 'totp', client), stage: 'totp' };
+  }
+
+  linkDiscord(userId: number, discordId: string, name: string): void {
+    const owner = this.db.prepare('SELECT id FROM auth_users WHERE discord_id = ?').get(discordId) as { id: number } | undefined;
+    if (owner && owner.id !== userId) throw new AuthError('That Discord account is already linked to another Almanac account.', 409, 'taken');
+    const result = this.db.prepare('UPDATE auth_users SET discord_id = ?, discord_name = ? WHERE id = ?').run(discordId, name, userId);
+    if (result.changes === 0) throw new AuthError('No such account.', 404);
+  }
+
+  unlinkDiscord(userId: number): void {
+    this.db.prepare('UPDATE auth_users SET discord_id = NULL, discord_name = NULL WHERE id = ?').run(userId);
+  }
+
+  /** The Discord account linked to this Almanac account, by name. */
+  discordOf(userId: number): { name: string } | null {
+    const row = this.db.prepare('SELECT discord_id, discord_name FROM auth_users WHERE id = ?').get(userId) as { discord_id: string | null; discord_name: string | null } | undefined;
+    return row?.discord_id ? { name: row.discord_name ?? 'Discord account' } : null;
   }
 
   /** Confirm the acting admin's identity with a fresh 2FA code before an account change. */

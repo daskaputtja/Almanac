@@ -247,6 +247,16 @@ The first account is an admin. Admins manage accounts in **Settings → Accounts
 
 For mods, IP addresses are removed on the server before anything is sent, so they can't be found in the page or the API.
 
+### Sign in with Discord (optional)
+
+Anyone with an Almanac account can sign in with Discord instead of their password, once an admin turns it on and they link their Discord account.
+
+1. An admin creates an application in the [Discord Developer Portal](https://discord.com/developers/applications) (a bot's application works too). Under **OAuth2**, add the redirect shown in **Settings → Discord sign-in**: `https://<your Almanac address>/api/auth/discord/callback`.
+2. Paste the application's **Client ID** and **Client Secret** into **Settings → Discord sign-in**. Almanac checks them with Discord before saving, and the secret is never shown again.
+3. Each person links their own Discord account in **Settings → Sign in with Discord**, with a 2FA code. Then **Sign in with Discord** appears on the sign-in page.
+
+Discord stands in for the password only: Almanac still asks for the 2FA code. Accounts are never created from Discord, so a Discord account that isn't linked is turned away. Almanac asks Discord only for the account's ID and name (the `identify` scope), and gives the Discord token back straight away. Admins can unlink someone's Discord in **Settings → Accounts**. After a 2FA reset, the next sign-in needs the password. The phone app signs in with a password.
+
 ## Billing portal (suspending accounts)
 
 Almanac doesn't suspend accounts itself: its Silo key is read-only. Instead it asks your billing portal, which already turns Silo accounts off and on for non-payment.
@@ -448,6 +458,7 @@ Every call to Almanac gives up after a few seconds, so WHMCS is never held up if
 ## Security
 
 - **Sign-in needs two things:** a password and a 6-digit code from an authenticator app (TOTP, RFC 6238). Two-factor authentication can't be turned off.
+- **Signing in with Discord** (if turned on) replaces the password, not the 2FA code. Only Discord accounts linked from Settings are let in, the sign-in is tied to the browser that started it, and each attempt works once.
 - **First-run protection:** creating the first account needs a setup code that is only printed in the server log, so someone who finds a fresh install can't claim it.
 - **Passwords** are hashed with scrypt. **Recovery codes** and **session tokens** are stored only as hashes, so a copy of the database can't be used to sign in.
 - **Each authenticator code works once.** Codes from up to 30 seconds either side are accepted, to allow for clock drift.

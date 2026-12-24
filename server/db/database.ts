@@ -415,6 +415,12 @@ const MIGRATIONS: string[] = [
     CREATE UNIQUE INDEX limit_actions_target ON limit_actions (kind, target, watch_only);
     CREATE INDEX limit_actions_at ON limit_actions (at);
   `,
+  // The Discord account each Almanac account can sign in with, if any.
+  `
+    ALTER TABLE auth_users ADD COLUMN discord_id TEXT;
+    ALTER TABLE auth_users ADD COLUMN discord_name TEXT;
+    CREATE UNIQUE INDEX auth_users_discord ON auth_users (discord_id);
+  `,
 ];
 
 export type Database = DatabaseSync;

@@ -10,6 +10,7 @@ interface Account {
   totpEnabled: boolean;
   createdAt: string;
   lastSeenAt: string | null;
+  discordName?: string | null;
 }
 
 /** An account change waiting for the admin's 2FA code. */
@@ -136,7 +137,10 @@ export function AccountsSection({ onSelfChanged }: { onSelfChanged: () => void }
                       ))}
                     </select>
                   </td>
-                  <td className="py-2.5 pr-3 text-ink-muted">{a.totpEnabled ? 'On' : 'Not set up yet'}</td>
+                  <td className="py-2.5 pr-3 text-ink-muted">
+                    {a.totpEnabled ? 'On' : 'Not set up yet'}
+                    {a.discordName && <span className="block text-xs text-ink-faint">Discord: {a.discordName}</span>}
+                  </td>
                   <td className="py-2.5 pr-3 text-ink-muted">{a.lastSeenAt ? formatWhen(a.lastSeenAt) : 'Never'}</td>
                   <td className="py-2.5 text-right">
                     <div className="flex justify-end gap-1.5 text-xs">
@@ -167,6 +171,21 @@ export function AccountsSection({ onSelfChanged }: { onSelfChanged: () => void }
                       >
                         Set password
                       </SmallButton>
+                      {a.discordName && (
+                        <SmallButton
+                          onClick={() =>
+                            setPending({
+                              title: `Unlink Discord from ${a.username}`,
+                              run: async (code) => {
+                                await api(`/api/auth/accounts/${a.id}/unlink-discord`, { method: 'POST', body: { code } });
+                                finish(`${a.username} can no longer sign in with Discord.`, self);
+                              },
+                            })
+                          }
+                        >
+                          Unlink Discord
+                        </SmallButton>
+                      )}
                       {!self && (
                         <SmallButton
                           danger

@@ -61,4 +61,6 @@ export interface AuthState {
   role: Role | null;
   permissions: Permission[];
   recoveryCodesLeft: number | null;
+  /** The sign-in page offers "Sign in with Discord". */
+  discordLogin?: boolean;
 }

@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react';
 import { ApiError, api, type AuthState } from '../lib/api';
+import { DiscordMark, takeDiscordResult } from '../components/DiscordSections';
 
 /** The page shown until someone is fully signed in. */
 export function AuthScreens({ state, onChange }: { state: AuthState; onChange: () => void }) {
@@ -16,7 +17,7 @@ export function AuthScreens({ state, onChange }: { state: AuthState; onChange: (
   if (state.setupRequired) return <SetupForm onDone={onChange} />;
   if (state.stage === 'enroll') return <EnrollForm username={state.user?.username ?? ''} onDone={setRecoveryCodes} onRestart={onChange} />;
   if (state.stage === 'totp') return <CodeForm onDone={onChange} onRestart={onChange} />;
-  return <LoginForm onDone={onChange} />;
+  return <LoginForm onDone={onChange} discord={Boolean(state.discordLogin)} />;
 }
 
 function Shell({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) {
@@ -103,7 +104,8 @@ function SubmitButton({ busy, children }: { busy: boolean; children: React.React
   );
 }
 
-function LoginForm({ onDone }: { onDone: () => void }) {
+function LoginForm({ onDone, discord }: { onDone: () => void; discord: boolean }) {
+  const [discordResult] = useState(takeDiscordResult);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const { busy, error, submit } = useSubmit(async () => {
@@ -118,6 +120,20 @@ function LoginForm({ onDone }: { onDone: () => void }) {
         <ErrorText error={error} />
         <SubmitButton busy={busy}>Continue</SubmitButton>
       </form>
+      {discord && (
+        <>
+          <div className="my-4 flex items-center gap-3 text-xs text-ink-faint">
+            <span className="h-px flex-1 bg-line" /> or <span className="h-px flex-1 bg-line" />
+          </div>
+          <a
+            href="/api/auth/discord/login"
+            className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#5865F2] px-4 py-2.5 text-sm font-semibold text-white hover:brightness-110"
+          >
+            <DiscordMark /> Sign in with Discord
+          </a>
+        </>
+      )}
+      {discordResult && <div className="mt-4"><ErrorText error={discordResult.text} /></div>}
       <p className="mt-4 text-xs text-ink-faint">
         Locked out? Run <code className="text-ink-muted">almanac-cli</code> inside the container. See the README.
       </p>
