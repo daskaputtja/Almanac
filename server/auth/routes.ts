@@ -240,7 +240,7 @@ export function createAuth(auth: AuthService, options: AuthOptions, discord?: Di
     try {
       checkLimits(c);
       if (!discord) throw new AuthError('Sign-in with Discord isn’t set up.', 404, 'off');
-      const { url, state } = discord.start('login', callbackUrl(c));
+      const { url, state } = discord.start('login', callbackUrl(c), null, limitKey(client(c).ip));
       setDiscordState(c, state);
       return c.redirect(url, 302);
     } catch (err) {
@@ -293,7 +293,7 @@ export function createAuth(auth: AuthService, options: AuthOptions, discord?: Di
       if (err instanceof AuthError && err.status === 401) recordFailure(c);
       throw err;
     }
-    const { url, state } = discord.start('link', callbackUrl(c), session.user.id);
+    const { url, state } = discord.start('link', callbackUrl(c), session.user.id, limitKey(client(c).ip));
     setDiscordState(c, state);
     return c.json({ url });
   });

@@ -41,7 +41,13 @@ interface Pending {
   userId: number | null;
   redirectUri: string;
   expires: number;
+  /** Who started it (their address), so one visitor can't crowd everyone else out. */
+  owner: string;
 }
+
+/** Sign-ins in progress per visitor, and in all. Past either, the oldest is dropped. */
+const MAX_PENDING_PER_OWNER = 5;
+const MAX_PENDING = 1000;
 
 export class DiscordLogin {
   private readonly settings: SettingsStore;
@@ -90,15 +96,18 @@ export class DiscordLogin {
   }
 
   /** Where to send the browser to sign in or link. Returns Discord's address and the state to keep in a cookie. */
-  start(mode: Pending['mode'], redirectUri: string, userId: number | null = null): { url: string; state: string } {
+  start(mode: Pending['mode'], redirectUri: string, userId: number | null = null, owner = ''): { url: string; state: string } {
     const stored = this.stored();
     if (!stored) throw new AuthError('Sign-in with Discord isn’t set up.', 404, 'off');
     const now = Date.now();
     for (const [key, p] of this.pending) if (p.expires < now) this.pending.delete(key);
-    if (this.pending.size > 1000) throw new AuthError('Too many sign-ins in progress. Try again in a few minutes.', 429);
+    // Unfinished sign-ins cost nothing to start, so drop old ones rather than refuse new ones.
+    const mine = [...this.pending].filter(([, p]) => p.owner === owner);
+    for (const [key] of mine.slice(0, Math.max(0, mine.length - MAX_PENDING_PER_OWNER + 1))) this.pending.delete(key);
+    while (this.pending.size >= MAX_PENDING) this.pending.delete(this.pending.keys().next().value!);
 
     const state = randomBytes(24).toString('base64url');
-    this.pending.set(state, { mode, userId, redirectUri, expires: now + STATE_MS });
+    this.pending.set(state, { mode, userId, redirectUri, expires: now + STATE_MS, owner });
     const url = new URL(AUTHORIZE);
     url.search = new URLSearchParams({
       response_type: 'code',

@@ -256,3 +256,22 @@ describe('signing in with Discord', () => {
     expect((await b.get('/api/auth/state')).json!.stage).toBeNull();
   });
 });
+
+describe('sign-ins in progress', () => {
+  it('one visitor starting lots of sign-ins can’t block anyone else', async () => {
+    const env = await setUp();
+    await configure(env);
+    await link(env);
+    // Someone hammers the start link; their old attempts are dropped, nobody else's.
+    for (let i = 0; i < 1200; i++) env.discord.start('login', 'http://almanac.test/api/auth/discord/callback', null, '203.0.113.9');
+    const b = browser(env.app);
+    const start = await b.get('/api/auth/discord/login');
+    expect(start.location).toMatch(/^https:\/\/discord\.com\//);
+    expect((await roundTrip(b, start.location, ALEX_DISCORD)).location).toBe('/');
+
+    // A visitor's own oldest attempt goes once they have too many open.
+    const first = env.discord.start('login', 'http://almanac.test/api/auth/discord/callback', null, '198.51.100.7');
+    for (let i = 0; i < 5; i++) env.discord.start('login', 'http://almanac.test/api/auth/discord/callback', null, '198.51.100.7');
+    await expect(env.discord.finish({ code: `code-${ALEX_DISCORD}`, state: first.state }, first.state)).rejects.toMatchObject({ code: 'expired' });
+  });
+});
