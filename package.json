@@ -21,8 +21,8 @@
     "cli": "tsx --disable-warning=ExperimentalWarning server/cli.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.13",
-    "hono": "^5.0.3",
+    "@hono/node-server": "^2.2.0",
+    "hono": "^5.0.5",
     "mmdb-lib": "^3.0.5",
     "qrcode": "^1.5.4"
   },
@@ -34,7 +34,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@types/topojson-client": "^3.1.5",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "concurrently": "^10.1.0",
     "d3-geo": "^3.1.2",
     "react": "^19.3.1",
@@ -43,7 +43,7 @@
     "topojson-client": "^3.1.0",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
-    "vite": "^8.4.4",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2",
     "world-atlas": "^2.0.2"
   }
